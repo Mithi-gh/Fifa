@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { serveStatic } from 'hono/cloudflare-workers'
 import {
-  getAllMatches, getTodayMatches, getLiveMatches, getRecentMatches,
+  getAllMatches, getTodayMatches, getTomorrowMatches, getLiveMatches, getRecentMatches,
   getUpcomingMatches, getMatchById, getTeams, getStadiums, getGroups,
   leagueUsers, predictions, inviteCodes, addInviteCode, isValidInviteCode, markCodeUsed,
   getRankedUsers, calculatePoints, generateInviteCode,
@@ -257,12 +257,12 @@ app.get('/dashboard', async (c) => {
     const user = leagueUsers.get(userId)
     if (!user) return c.redirect('/login')
 
-    const [today, live, recent, ranked] = await Promise.all([
-      getTodayMatches(), getLiveMatches(), getRecentMatches(3), getRankedUsers()
+    const [today, tomorrow, live, recent, ranked] = await Promise.all([
+      getTodayMatches(), getTomorrowMatches(), getLiveMatches(), getRecentMatches(3), getRankedUsers()
     ])
     const rankedUser = ranked.find(u => u.id === userId) || { ...user, rank: ranked.length + 1, prevRank: ranked.length + 1, accuracy: 0 }
     const userPreds = [...predictions.values()].filter(p => p.userId === userId)
-    return c.html(dashboardPage(rankedUser, today, live, recent, ranked.slice(0, 6), userPreds))
+    return c.html(dashboardPage(rankedUser, today, tomorrow, live, recent, ranked.slice(0, 6), userPreds))
   } catch (e) {
     return c.html(errorPage(String(e)))
   }
@@ -801,7 +801,7 @@ async function handleReg(e){
 
 type RankedUser = ReturnType<typeof getRankedUsers>[0]
 
-function dashboardPage(user: RankedUser, today: NMatch[], live: NMatch[], recent: NMatch[], topRanked: RankedUser[], userPreds: Prediction[]) {
+function dashboardPage(user: RankedUser, today: NMatch[], tomorrow: NMatch[], live: NMatch[], recent: NMatch[], topRanked: RankedUser[], userPreds: Prediction[]) {
   const pending      = today.filter(m => m.status === 'upcoming' && !m.deadlinePassed)
   const todayPoints  = userPreds.reduce((s, p) => s + (p.pointsEarned || 0), 0)
   const todayCorrect = userPreds.filter(p => p.status === 'exact' || p.status === 'correct').length
@@ -914,6 +914,47 @@ function dashboardPage(user: RankedUser, today: NMatch[], live: NMatch[], recent
               <a href="/matches" class="btn btn-primary btn-sm" style="margin-top:1rem;">View All Matches</a>
             </div>` : ''}
           </div>
+
+          <!-- Tomorrow's Matches -->
+          ${tomorrow.length > 0 ? `
+          <div style="margin-top:2rem;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1.25rem;">
+              <h2 class="section-title">📅 Tomorrow's Matches</h2>
+              <span style="font-size:.8rem;color:var(--text-muted);">${tomorrow.length} match${tomorrow.length !== 1 ? 'es' : ''}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:.75rem;">
+              ${tomorrow.map(m => {
+                const pred = userPreds.find(p => p.matchId === m.id)
+                const canPredict = !m.deadlinePassed
+                return `
+                <div class="match-card" style="border-color:rgba(41,121,255,.15);background:rgba(41,121,255,.03);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem;">
+                    <span class="badge badge-upcoming" style="font-size:.7rem;">📅 Tomorrow</span>
+                    ${canPredict
+                      ? `<span style="font-size:.72rem;color:var(--cyan);font-family:'Orbitron',monospace;" class="countdown" data-kickoff="${m.kickoff}" data-deadline="${m.deadlineMs}" data-deadline-ist="${m.deadlineIST}">--:--:--</span>`
+                      : `<span style="font-size:.72rem;color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST</span>`}
+                  </div>
+                  <div class="teams-row">
+                    <div class="team">${teamImg(m,'home')}<div class="team-name">${m.homeTeam}</div></div>
+                    <div style="text-align:center;">
+                      <div style="font-size:.68rem;color:var(--text-muted);margin-bottom:.2rem;">Kickoff</div>
+                      <div style="background:rgba(255,255,255,.08);border-radius:8px;padding:.35rem .65rem;font-family:'Orbitron',monospace;font-size:.88rem;font-weight:700;white-space:nowrap;">${fmtTimeIST(m.kickoff)} IST</div>
+                      <div style="font-size:.6rem;color:#F59E0B;margin-top:.1rem;font-weight:600;"><i class="fas fa-hourglass-half"></i> Deadline ${m.deadlineIST} IST</div>
+                    </div>
+                    <div class="team">${teamImg(m,'away')}<div class="team-name">${m.awayTeam}</div></div>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:.85rem;padding-top:.85rem;border-top:1px solid rgba(255,255,255,.07);">
+                    ${pred
+                      ? `<span class="badge badge-gold" style="font-size:.72rem;">✓ ${pred.homeScore}–${pred.awayScore}</span>`
+                      : `<span class="badge" style="background:rgba(41,121,255,.1);color:#60A5FA;border:1px solid rgba(41,121,255,.25);font-size:.72rem;"><i class="fas fa-clock"></i> Not predicted</span>`}
+                    ${canPredict
+                      ? `<a href="/predict/${m.id}" class="btn btn-primary btn-sm">${pred ? '<i class="fas fa-edit"></i> Edit' : '<i class="fas fa-plus"></i> Predict'}</a>`
+                      : `<span style="font-size:.75rem;color:var(--text-muted);">Locked</span>`}
+                  </div>
+                </div>`
+              }).join('')}
+            </div>
+          </div>` : ''}
         </div>
 
         <!-- Right Column -->

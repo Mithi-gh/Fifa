@@ -334,12 +334,21 @@ export async function getMatchById(id: string): Promise<NMatch | null> {
 
 export async function getTodayMatches(): Promise<NMatch[]> {
   const all   = await getAllMatches()
-  // Compare in IST date
   const todayIST = toIST(new Date().toISOString())
   const todayStr = `${todayIST.getUTCFullYear()}-${todayIST.getUTCMonth()}-${todayIST.getUTCDate()}`
   return all.filter(m => {
     const d = toIST(m.kickoff)
     return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}` === todayStr
+  })
+}
+
+export async function getTomorrowMatches(): Promise<NMatch[]> {
+  const all   = await getAllMatches()
+  const tomorrowIST = toIST(new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())
+  const tomStr = `${tomorrowIST.getUTCFullYear()}-${tomorrowIST.getUTCMonth()}-${tomorrowIST.getUTCDate()}`
+  return all.filter(m => {
+    const d = toIST(m.kickoff)
+    return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}` === tomStr
   })
 }
 
