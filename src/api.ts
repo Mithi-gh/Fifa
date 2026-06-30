@@ -6,6 +6,11 @@
 export const WC_API_BASE = 'https://worldcup26.ir'
 export const WC_API_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjZhNDI3ZjAwZmU1YWQxNjA0ODBiZDc1MiIsImlhdCI6MTc4Mjc0Mjc4NSwiZXhwIjoxNzkwMDAwMzg1fQ.g4cSMyY-eLRCivQC_-p7xyz_F_X39ZtYtmx_ryRiEhQ'
 
+// ─── Admin credentials (server-side only, never exposed to client) ───
+export const ADMIN_EMAIL    = 'admin@fifa2026.league'
+export const ADMIN_PASSWORD = 'FIFA2026@Admin!'
+export const ADMIN_NAME     = 'League Admin'
+
 // ─── Type Definitions ────────────────────────────────────────
 
 export interface WCTeam {
@@ -64,7 +69,8 @@ export interface NMatch {
   awayFlagCode: string
   homeTeamId: string
   awayTeamId: string
-  kickoff: string           // ISO string
+  kickoff: string           // ISO string (UTC)
+  kickoffIST: string        // Human-readable IST string e.g. "29 Jun · 5:30 PM IST"
   stage: string
   group: string
   status: 'upcoming' | 'live' | 'completed'
@@ -75,6 +81,7 @@ export interface NMatch {
   homeScorers: string[]
   awayScorers: string[]
   minute?: number
+  deadlinePassed: boolean   // true when < 30 min to kickoff
 }
 
 // ─── In-memory cache (survives within the same Worker instance) ──
@@ -115,6 +122,53 @@ export async function getStadiums(): Promise<WCStadium[]> {
   return _stadiums
 }
 
+// ─── IST formatter (UTC + 5:30) ─────────────────────────────
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000  // +05:30
+
+export function toIST(isoUtc: string): Date {
+  return new Date(new Date(isoUtc).getTime() + IST_OFFSET_MS)
+}
+
+export function fmtKickoffIST(isoUtc: string): string {
+  const d = toIST(isoUtc)
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+  const day   = d.getUTCDate()
+  const mon   = months[d.getUTCMonth()]
+  let   h     = d.getUTCHours()
+  const min   = String(d.getUTCMinutes()).padStart(2,'0')
+  const ampm  = h >= 12 ? 'PM' : 'AM'
+  h = h % 12 || 12
+  return `${day} ${mon} · ${h}:${min} ${ampm} IST`
+}
+
+export function fmtTimeIST(isoUtc: string): string {
+  const d = toIST(isoUtc)
+  let h   = d.getUTCHours()
+  const m = String(d.getUTCMinutes()).padStart(2,'0')
+  const ampm = h >= 12 ? 'PM' : 'AM'
+  h = h % 12 || 12
+  return `${h}:${m} ${ampm}`
+}
+
+export function fmtDateIST(isoUtc: string): string {
+  const d    = toIST(isoUtc)
+  const now  = toIST(new Date().toISOString())
+  const tom  = new Date(now.getTime() + 24*60*60*1000)
+  if (d.toUTCString().slice(0,16) === now.toUTCString().slice(0,16)) return 'Today'
+  if (d.toUTCString().slice(0,16) === tom.toUTCString().slice(0,16)) return 'Tomorrow'
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+  const days   = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+  return `${days[d.getUTCDay()]}, ${months[d.getUTCMonth()]} ${d.getUTCDate()}`
+}
+
+// ─── 30-minute prediction deadline ──────────────────────────
+
+export function isPredictionDeadlinePassed(kickoffIso: string): boolean {
+  const kickoffMs = new Date(kickoffIso).getTime()
+  return Date.now() >= kickoffMs - 30 * 60 * 1000
+}
+
 // ─── Flag emoji from ISO2 ────────────────────────────────────
 
 const EXTRA_FLAGS: Record<string, string> = {
@@ -135,12 +189,11 @@ function flagEmoji(iso2: string | undefined): string {
 
 function parseScorers(raw: string): string[] {
   if (!raw || raw === 'null') return []
-  // Format: {"Name 45'", "Name2 67'"}  or  "Name 45'"
   const clean = raw.replace(/[{}"]/g, '')
   return clean.split(',').map(s => s.trim()).filter(Boolean)
 }
 
-// ─── Parse local_date → ISO string ──────────────────────────
+// ─── Parse local_date → ISO string (UTC) ────────────────────
 
 function parseDate(localDate: string): string {
   // format: "06/11/2026 13:00"
@@ -155,10 +208,8 @@ function parseDate(localDate: string): string {
 function deriveStatus(game: WCGame): 'upcoming' | 'live' | 'completed' {
   if (game.finished === 'TRUE' || game.time_elapsed === 'finished') return 'completed'
   if (game.time_elapsed && game.time_elapsed !== 'notstarted' && game.time_elapsed !== 'finished') return 'live'
-  // Also check if kickoff has passed
   const kickoff = parseDate(game.local_date)
   if (new Date(kickoff) < new Date()) {
-    // If scores are present, it's likely live or done
     if (game.home_score !== 'null' && game.away_score !== 'null') return 'live'
   }
   return 'upcoming'
@@ -182,7 +233,7 @@ const STAGE_MAP: Record<string, string> = {
 // ─── Normalise a raw WCGame into NMatch ──────────────────────
 
 async function normaliseGame(game: WCGame): Promise<NMatch> {
-  const teams = await getTeams()
+  const teams    = await getTeams()
   const stadiums = await getStadiums()
 
   const homeTeam = teams.find(t => t.id === game.home_team_id)
@@ -196,28 +247,31 @@ async function normaliseGame(game: WCGame): Promise<NMatch> {
 
   const homeS = game.home_score === 'null' ? null : parseInt(game.home_score, 10)
   const awayS = game.away_score === 'null' ? null : parseInt(game.away_score, 10)
+  const kickoff = parseDate(game.local_date)
 
   return {
-    id:           game.id,
-    homeTeam:     homeName,
-    awayTeam:     awayName,
-    homeFlag:     homeTeam?.flag || (homeIso ? '' : '🏳️'),
-    awayFlag:     awayTeam?.flag || (awayIso ? '' : '🏳️'),
-    homeFlagCode: homeIso,
-    awayFlagCode: awayIso,
-    homeTeamId:   game.home_team_id,
-    awayTeamId:   game.away_team_id,
-    kickoff:      parseDate(game.local_date),
-    stage:        STAGE_MAP[game.type] || game.type,
-    group:        game.group,
-    status:       deriveStatus(game),
-    venue:        stadium?.name_en || 'TBD',
-    city:         stadium?.city_en || '',
-    homeScore:    homeS,
-    awayScore:    awayS,
-    homeScorers:  parseScorers(game.home_scorers),
-    awayScorers:  parseScorers(game.away_scorers),
-    minute:       deriveMinute(game.time_elapsed),
+    id:            game.id,
+    homeTeam:      homeName,
+    awayTeam:      awayName,
+    homeFlag:      homeTeam?.flag || (homeIso ? '' : '🏳️'),
+    awayFlag:      awayTeam?.flag || (awayIso ? '' : '🏳️'),
+    homeFlagCode:  homeIso,
+    awayFlagCode:  awayIso,
+    homeTeamId:    game.home_team_id,
+    awayTeamId:    game.away_team_id,
+    kickoff,
+    kickoffIST:    fmtKickoffIST(kickoff),
+    stage:         STAGE_MAP[game.type] || game.type,
+    group:         game.group,
+    status:        deriveStatus(game),
+    venue:         stadium?.name_en || 'TBD',
+    city:          stadium?.city_en || '',
+    homeScore:     homeS,
+    awayScore:     awayS,
+    homeScorers:   parseScorers(game.home_scorers),
+    awayScorers:   parseScorers(game.away_scorers),
+    minute:        deriveMinute(game.time_elapsed),
+    deadlinePassed: isPredictionDeadlinePassed(kickoff),
   }
 }
 
@@ -238,9 +292,14 @@ export async function getMatchById(id: string): Promise<NMatch | null> {
 }
 
 export async function getTodayMatches(): Promise<NMatch[]> {
-  const all = await getAllMatches()
-  const today = new Date().toDateString()
-  return all.filter(m => new Date(m.kickoff).toDateString() === today)
+  const all   = await getAllMatches()
+  // Compare in IST date
+  const todayIST = toIST(new Date().toISOString())
+  const todayStr = `${todayIST.getUTCFullYear()}-${todayIST.getUTCMonth()}-${todayIST.getUTCDate()}`
+  return all.filter(m => {
+    const d = toIST(m.kickoff)
+    return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}` === todayStr
+  })
 }
 
 export async function getUpcomingMatches(limit = 6): Promise<NMatch[]> {
@@ -263,13 +322,14 @@ export async function getGroups(): Promise<WCGroup[]> {
   return d.groups
 }
 
-// ─── League user store (in-memory, KV-ready shape) ──────────
+// ─── League user store (empty by default — users register via invite) ──
 
 export interface LeagueUser {
   id: string
   name: string
   email: string
   avatar: string
+  password: string      // stored as plain text (upgrade to bcrypt for prod KV)
   points: number
   correctScores: number
   correctWinners: number
@@ -295,18 +355,43 @@ export interface Prediction {
   pointsEarned?: number
 }
 
-// In-memory stores (replace with KV in production deployment)
-export const leagueUsers: Map<string, LeagueUser> = new Map([
-  ['u1', { id: 'u1', name: 'Mithilesh Ghorpade', email: 'mithilesh@example.com', avatar: 'MG', points: 287, correctScores: 14, correctWinners: 31, wrongPredictions: 8, streak: 5, prevPoints: 265, badges: ['🏆','🔥','⚡','🎯','👑'], joined: '2026-06-11' }],
-  ['u2', { id: 'u2', name: 'Rahul Sharma', email: 'rahul@example.com', avatar: 'RS', points: 265, correctScores: 12, correctWinners: 29, wrongPredictions: 10, streak: 3, prevPoints: 280, badges: ['🥈','🔥','⚡'], joined: '2026-06-11' }],
-  ['u3', { id: 'u3', name: 'Priya Patel', email: 'priya@example.com', avatar: 'PP', points: 248, correctScores: 11, correctWinners: 26, wrongPredictions: 12, streak: 7, prevPoints: 248, badges: ['🥉','🔥','🎯'], joined: '2026-06-11' }],
-  ['u4', { id: 'u4', name: 'Arjun Mehta', email: 'arjun@example.com', avatar: 'AM', points: 231, correctScores: 10, correctWinners: 24, wrongPredictions: 15, streak: 2, prevPoints: 210, badges: ['⚡','🎯'], joined: '2026-06-12' }],
-  ['u5', { id: 'u5', name: 'Sneha Kumar', email: 'sneha@example.com', avatar: 'SK', points: 219, correctScores: 9, correctWinners: 22, wrongPredictions: 18, streak: 0, prevPoints: 230, badges: ['🎯'], joined: '2026-06-12' }],
-])
+// Empty league — real users register with invite codes only
+export const leagueUsers: Map<string, LeagueUser> = new Map()
 
-export const predictions: Map<string, Prediction> = new Map()  // key: `${userId}:${matchId}`
+export const predictions: Map<string, Prediction> = new Map()
 
-export const INVITE_CODES = new Set(['WORLD2026', 'FIFA2026', 'PREDICT26', 'GOALS2026'])
+// ─── Invite code management (runtime mutable) ────────────────
+
+export const inviteCodes: Map<string, { code: string; createdAt: string; usedBy?: string }> = new Map()
+
+// Generate a random invite code
+export function generateInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let code = ''
+  for (let i = 0; i < 8; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)]
+  }
+  return code
+}
+
+// Add a new invite code
+export function addInviteCode(code?: string): string {
+  const newCode = code || generateInviteCode()
+  inviteCodes.set(newCode, { code: newCode, createdAt: new Date().toISOString() })
+  return newCode
+}
+
+// Check if invite code is valid and unused
+export function isValidInviteCode(code: string): boolean {
+  const entry = inviteCodes.get(code.toUpperCase())
+  return !!entry && !entry.usedBy
+}
+
+// Mark code as used
+export function markCodeUsed(code: string, userId: string): void {
+  const entry = inviteCodes.get(code.toUpperCase())
+  if (entry) entry.usedBy = userId
+}
 
 // ─── Scoring ─────────────────────────────────────────────────
 
@@ -327,11 +412,11 @@ export function calculatePoints(pred: Prediction, match: NMatch): { status: Pred
 // ─── Rank users ──────────────────────────────────────────────
 
 export function getRankedUsers(): Array<LeagueUser & { rank: number; prevRank: number; accuracy: number }> {
-  const sorted = [...leagueUsers.values()].sort((a, b) => b.points - a.points)
+  const sorted     = [...leagueUsers.values()].sort((a, b) => b.points - a.points)
   const prevSorted = [...leagueUsers.values()].sort((a, b) => b.prevPoints - a.prevPoints)
   return sorted.map((u, i) => ({
     ...u,
-    rank: i + 1,
+    rank:     i + 1,
     prevRank: prevSorted.findIndex(p => p.id === u.id) + 1,
     accuracy: u.correctScores + u.correctWinners > 0
       ? Math.round(((u.correctScores * 10 + u.correctWinners * 3) / ((u.correctScores + u.correctWinners + u.wrongPredictions) * 10)) * 100)
