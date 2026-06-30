@@ -412,7 +412,7 @@ export const predictions: Map<string, Prediction> = new Map()
 
 // ─── Invite code management (runtime mutable) ────────────────
 
-export const inviteCodes: Map<string, { code: string; createdAt: string; usedBy?: string }> = new Map()
+export const inviteCodes: Map<string, { code: string; createdAt: string; usedCount: number; usedBy: string[] }> = new Map()
 
 // Generate a random invite code
 export function generateInviteCode(): string {
@@ -427,20 +427,23 @@ export function generateInviteCode(): string {
 // Add a new invite code
 export function addInviteCode(code?: string): string {
   const newCode = code || generateInviteCode()
-  inviteCodes.set(newCode, { code: newCode, createdAt: new Date().toISOString() })
+  inviteCodes.set(newCode, { code: newCode, createdAt: new Date().toISOString(), usedCount: 0, usedBy: [] })
   return newCode
 }
 
 // Check if invite code is valid and unused
 export function isValidInviteCode(code: string): boolean {
-  const entry = inviteCodes.get(code.toUpperCase())
-  return !!entry && !entry.usedBy
+  // Codes are reusable — valid as long as the code exists
+  return inviteCodes.has(code.toUpperCase())
 }
 
 // Mark code as used
 export function markCodeUsed(code: string, userId: string): void {
   const entry = inviteCodes.get(code.toUpperCase())
-  if (entry) entry.usedBy = userId
+  if (entry) {
+    entry.usedCount = (entry.usedCount || 0) + 1
+    if (!entry.usedBy.includes(userId)) entry.usedBy.push(userId)
+  }
 }
 
 // ─── Scoring ─────────────────────────────────────────────────

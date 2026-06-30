@@ -1434,13 +1434,13 @@ function adminPage(ranked: RankedUser[], all: NMatch[]) {
           <div class="glass-card" style="padding:1.25rem;margin-bottom:1.5rem;">
             ${codes.length === 0 ? `<div style="text-align:center;color:var(--text-muted);padding:.75rem;font-size:.875rem;">No invite codes yet. Generate one below.</div>` :
               codes.map(entry=>`
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:.65rem 1rem;background:${entry.usedBy?'rgba(255,255,255,.03)':'rgba(255,215,0,.06)'};border:1px solid ${entry.usedBy?'rgba(255,255,255,.08)':'rgba(255,215,0,.2)'};border-radius:10px;margin-bottom:.5rem;">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:.65rem 1rem;background:rgba(255,215,0,.06);border:1px solid rgba(255,215,0,.2);border-radius:10px;margin-bottom:.5rem;">
               <div>
-                <span style="font-family:'Orbitron',monospace;font-weight:700;color:${entry.usedBy?'var(--text-muted)':'var(--gold)'};letter-spacing:2px;font-size:.9rem;">${entry.code}</span>
-                ${entry.usedBy ? `<span style="font-size:.7rem;color:var(--text-muted);margin-left:.5rem;">Used</span>` : `<span style="font-size:.7rem;color:#10B981;margin-left:.5rem;">Available</span>`}
+                <span style="font-family:'Orbitron',monospace;font-weight:700;color:var(--gold);letter-spacing:2px;font-size:.9rem;">${entry.code}</span>
+                <span style="font-size:.7rem;color:${entry.usedCount>0?'#60A5FA':'#10B981'};margin-left:.5rem;">${entry.usedCount>0?`Used ${entry.usedCount}×`:'Never used'}</span>
               </div>
               <div style="display:flex;gap:.35rem;">
-                ${!entry.usedBy ? `<button onclick="copyCode('${entry.code}')" class="btn btn-outline btn-sm"><i class="fas fa-copy"></i></button>` : ''}
+                <button onclick="copyCode('${entry.code}')" class="btn btn-outline btn-sm"><i class="fas fa-copy"></i></button>
                 <button onclick="deleteCode('${entry.code}')" class="btn btn-danger btn-sm"><i class="fas fa-trash"></i></button>
               </div>
             </div>`).join('')}
