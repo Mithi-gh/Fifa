@@ -527,6 +527,7 @@ ${extraHead}
 ${content}
 <div id="toast" class="toast"><i class="fas fa-check-circle"></i><span id="toast-msg"></span></div>
 <script>${TOAST_JS}</script>
+<footer style="padding:1.25rem;text-align:center;border-top:1px solid rgba(255,255,255,.05);color:rgba(255,255,255,.2);font-size:.75rem;margin-top:auto;">Created by Mithi</footer>
 </body></html>`
 }
 
@@ -641,6 +642,7 @@ function landingPage(upcoming: NMatch[], ranked: ReturnType<typeof getRankedUser
   <footer style="padding:2rem;text-align:center;border-top:1px solid rgba(255,255,255,.05);color:var(--text-muted);font-size:.8rem;">
     <div class="orbitron" style="font-size:1rem;font-weight:700;color:var(--gold);margin-bottom:.5rem;">⚽ FIFA 2026 PREDICTION LEAGUE</div>
     <p>Live data powered by <a href="https://worldcup26.ir" target="_blank" style="color:var(--cyan);">worldcup26.ir</a></p>
+    <p style="margin-top:.4rem;color:rgba(255,255,255,.25);">Created by Mithi</p>
   </footer>
   <style>@keyframes trophyFloat{0%,100%{transform:translateY(0) rotate(-3deg);}50%{transform:translateY(-16px) rotate(3deg);}}@keyframes particleFloat{from{transform:translateY(0);}to{transform:translateY(-60px);}}</style>
   `)
