@@ -324,12 +324,10 @@ export async function getAllMatches(): Promise<NMatch[]> {
 }
 
 export async function getMatchById(id: string): Promise<NMatch | null> {
-  try {
-    const d = await apiFetch<{ game: WCGame }>(`/get/game/${id}`)
-    return normaliseGame(d.game)
-  } catch {
-    return null
-  }
+  // The upstream /get/game/:id endpoint fails for knockout TBD matches.
+  // Always look up from the full cached list to guarantee reliability.
+  const all = await getAllMatches()
+  return all.find(m => m.id === id) ?? null
 }
 
 export async function getTodayMatches(): Promise<NMatch[]> {
