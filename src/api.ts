@@ -372,14 +372,14 @@ export async function getGroups(): Promise<WCGroup[]> {
   return d.groups
 }
 
-// ─── League user store (empty by default — users register via invite) ──
+// ─── League user & prediction types ──────────────────────────
 
 export interface LeagueUser {
   id: string
   name: string
   email: string
   avatar: string
-  password: string      // stored as plain text (upgrade to bcrypt for prod KV)
+  password: string
   points: number
   correctScores: number
   correctWinners: number
@@ -400,21 +400,183 @@ export interface Prediction {
   potm?: string
   penaltyWinner?: string
   submittedAt: string
-  // resolved fields (set after match ends)
   status?: 'pending' | 'exact' | 'correct' | 'wrong'
   pointsEarned?: number
 }
 
-// Empty league — real users register with invite codes only
-export const leagueUsers: Map<string, LeagueUser> = new Map()
+export interface InviteCode {
+  code: string
+  createdAt: string
+  usedCount: number
+  usedBy: string[]
+}
 
-export const predictions: Map<string, Prediction> = new Map()
+// ─── D1 row → typed object helpers ───────────────────────────
 
-// ─── Invite code management (runtime mutable) ────────────────
+function rowToUser(row: Record<string, unknown>): LeagueUser {
+  return {
+    id:               row.id as string,
+    name:             row.name as string,
+    email:            row.email as string,
+    avatar:           row.avatar as string,
+    password:         row.password as string,
+    points:           (row.points as number) || 0,
+    correctScores:    (row.correct_scores as number) || 0,
+    correctWinners:   (row.correct_winners as number) || 0,
+    wrongPredictions: (row.wrong_predictions as number) || 0,
+    streak:           (row.streak as number) || 0,
+    prevPoints:       (row.prev_points as number) || 0,
+    badges:           JSON.parse((row.badges as string) || '[]'),
+    joined:           row.joined as string,
+  }
+}
 
-export const inviteCodes: Map<string, { code: string; createdAt: string; usedCount: number; usedBy: string[] }> = new Map()
+function rowToPrediction(row: Record<string, unknown>): Prediction {
+  return {
+    matchId:       row.match_id as string,
+    userId:        row.user_id as string,
+    homeScore:     row.home_score as number,
+    awayScore:     row.away_score as number,
+    winner:        row.winner as string,
+    firstScorer:   (row.first_scorer as string) || undefined,
+    potm:          (row.potm as string) || undefined,
+    penaltyWinner: (row.penalty_winner as string) || undefined,
+    submittedAt:   row.submitted_at as string,
+    status:        (row.status as Prediction['status']) || 'pending',
+    pointsEarned:  (row.points_earned as number) || 0,
+  }
+}
 
-// Generate a random invite code
+function rowToCode(row: Record<string, unknown>): InviteCode {
+  return {
+    code:      row.code as string,
+    createdAt: row.created_at as string,
+    usedCount: (row.used_count as number) || 0,
+    usedBy:    JSON.parse((row.used_by as string) || '[]'),
+  }
+}
+
+// ─── D1-backed user functions ─────────────────────────────────
+
+export async function dbGetUser(DB: D1Database, id: string): Promise<LeagueUser | null> {
+  const row = await DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first()
+  return row ? rowToUser(row as Record<string, unknown>) : null
+}
+
+export async function dbGetUserByEmail(DB: D1Database, email: string): Promise<LeagueUser | null> {
+  const row = await DB.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').bind(email).first()
+  return row ? rowToUser(row as Record<string, unknown>) : null
+}
+
+export async function dbGetAllUsers(DB: D1Database): Promise<LeagueUser[]> {
+  const result = await DB.prepare('SELECT * FROM users').all()
+  return (result.results as Record<string, unknown>[]).map(rowToUser)
+}
+
+export async function dbCreateUser(DB: D1Database, user: LeagueUser): Promise<void> {
+  await DB.prepare(`
+    INSERT INTO users (id, name, email, avatar, password, points, correct_scores,
+      correct_winners, wrong_predictions, streak, prev_points, badges, joined)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    user.id, user.name, user.email, user.avatar, user.password,
+    user.points, user.correctScores, user.correctWinners,
+    user.wrongPredictions, user.streak, user.prevPoints,
+    JSON.stringify(user.badges), user.joined
+  ).run()
+}
+
+export async function dbUpdateUser(DB: D1Database, user: LeagueUser): Promise<void> {
+  await DB.prepare(`
+    UPDATE users SET name=?, avatar=?, points=?, correct_scores=?, correct_winners=?,
+      wrong_predictions=?, streak=?, prev_points=?, badges=?
+    WHERE id=?
+  `).bind(
+    user.name, user.avatar, user.points, user.correctScores, user.correctWinners,
+    user.wrongPredictions, user.streak, user.prevPoints,
+    JSON.stringify(user.badges), user.id
+  ).run()
+}
+
+export async function dbDeleteUser(DB: D1Database, id: string): Promise<void> {
+  await DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run()
+  await DB.prepare('DELETE FROM predictions WHERE user_id = ?').bind(id).run()
+}
+
+// ─── D1-backed invite code functions ─────────────────────────
+
+export async function dbGetAllCodes(DB: D1Database): Promise<InviteCode[]> {
+  const result = await DB.prepare('SELECT * FROM invite_codes ORDER BY created_at DESC').all()
+  return (result.results as Record<string, unknown>[]).map(rowToCode)
+}
+
+export async function dbIsValidCode(DB: D1Database, code: string): Promise<boolean> {
+  const row = await DB.prepare('SELECT 1 FROM invite_codes WHERE code = ?').bind(code.toUpperCase()).first()
+  return row !== null
+}
+
+export async function dbAddCode(DB: D1Database, code?: string): Promise<string> {
+  const newCode = code || generateInviteCode()
+  await DB.prepare(
+    'INSERT INTO invite_codes (code, created_at, used_count, used_by) VALUES (?, ?, 0, ?)'
+  ).bind(newCode.toUpperCase(), new Date().toISOString(), '[]').run()
+  return newCode.toUpperCase()
+}
+
+export async function dbMarkCodeUsed(DB: D1Database, code: string, userId: string): Promise<void> {
+  const row = await DB.prepare('SELECT used_by FROM invite_codes WHERE code = ?').bind(code.toUpperCase()).first()
+  if (!row) return
+  const usedBy: string[] = JSON.parse((row as Record<string, unknown>).used_by as string || '[]')
+  if (!usedBy.includes(userId)) usedBy.push(userId)
+  await DB.prepare(
+    'UPDATE invite_codes SET used_count = used_count + 1, used_by = ? WHERE code = ?'
+  ).bind(JSON.stringify(usedBy), code.toUpperCase()).run()
+}
+
+export async function dbDeleteCode(DB: D1Database, code: string): Promise<boolean> {
+  const result = await DB.prepare('DELETE FROM invite_codes WHERE code = ?').bind(code.toUpperCase()).run()
+  return (result.meta?.changes ?? 0) > 0
+}
+
+// ─── D1-backed prediction functions ──────────────────────────
+
+export async function dbGetPrediction(DB: D1Database, userId: string, matchId: string): Promise<Prediction | null> {
+  const row = await DB.prepare(
+    'SELECT * FROM predictions WHERE user_id = ? AND match_id = ?'
+  ).bind(userId, matchId).first()
+  return row ? rowToPrediction(row as Record<string, unknown>) : null
+}
+
+export async function dbGetUserPredictions(DB: D1Database, userId: string): Promise<Prediction[]> {
+  const result = await DB.prepare(
+    'SELECT * FROM predictions WHERE user_id = ? ORDER BY submitted_at DESC'
+  ).bind(userId).all()
+  return (result.results as Record<string, unknown>[]).map(rowToPrediction)
+}
+
+export async function dbSavePrediction(DB: D1Database, pred: Prediction): Promise<void> {
+  await DB.prepare(`
+    INSERT INTO predictions (id, user_id, match_id, home_score, away_score, winner,
+      first_scorer, potm, penalty_winner, submitted_at, points_earned, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, match_id) DO UPDATE SET
+      home_score=excluded.home_score, away_score=excluded.away_score,
+      winner=excluded.winner, first_scorer=excluded.first_scorer,
+      potm=excluded.potm, penalty_winner=excluded.penalty_winner,
+      submitted_at=excluded.submitted_at
+  `).bind(
+    `${pred.userId}:${pred.matchId}`,
+    pred.userId, pred.matchId,
+    pred.homeScore, pred.awayScore, pred.winner,
+    pred.firstScorer || null, pred.potm || null, pred.penaltyWinner || null,
+    pred.submittedAt,
+    pred.pointsEarned || 0,
+    pred.status || 'pending'
+  ).run()
+}
+
+// ─── Generate invite code string ─────────────────────────────
+
 export function generateInviteCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   let code = ''
@@ -424,26 +586,20 @@ export function generateInviteCode(): string {
   return code
 }
 
-// Add a new invite code
-export function addInviteCode(code?: string): string {
-  const newCode = code || generateInviteCode()
-  inviteCodes.set(newCode, { code: newCode, createdAt: new Date().toISOString(), usedCount: 0, usedBy: [] })
-  return newCode
-}
+// ─── Rank users (async, from D1) ─────────────────────────────
 
-// Check if invite code is valid and unused
-export function isValidInviteCode(code: string): boolean {
-  // Codes are reusable — valid as long as the code exists
-  return inviteCodes.has(code.toUpperCase())
-}
-
-// Mark code as used
-export function markCodeUsed(code: string, userId: string): void {
-  const entry = inviteCodes.get(code.toUpperCase())
-  if (entry) {
-    entry.usedCount = (entry.usedCount || 0) + 1
-    if (!entry.usedBy.includes(userId)) entry.usedBy.push(userId)
-  }
+export async function getRankedUsers(DB: D1Database): Promise<Array<LeagueUser & { rank: number; prevRank: number; accuracy: number }>> {
+  const users      = await dbGetAllUsers(DB)
+  const sorted     = users.sort((a, b) => b.points - a.points)
+  const prevSorted = [...users].sort((a, b) => b.prevPoints - a.prevPoints)
+  return sorted.map((u, i) => ({
+    ...u,
+    rank:     i + 1,
+    prevRank: prevSorted.findIndex(p => p.id === u.id) + 1,
+    accuracy: u.correctScores + u.correctWinners > 0
+      ? Math.round(((u.correctScores * 10 + u.correctWinners * 3) / ((u.correctScores + u.correctWinners + u.wrongPredictions) * 10)) * 100)
+      : 0
+  }))
 }
 
 // ─── Scoring ─────────────────────────────────────────────────
@@ -460,19 +616,4 @@ export function calculatePoints(pred: Prediction, match: NMatch): { status: Pred
   const predWinner   = pred.homeScore > pred.awayScore   ? 'home' : pred.awayScore   > pred.homeScore   ? 'away' : 'draw'
   if (actualWinner === predWinner) return { status: 'correct', points: 3 }
   return { status: 'wrong', points: -2 }
-}
-
-// ─── Rank users ──────────────────────────────────────────────
-
-export function getRankedUsers(): Array<LeagueUser & { rank: number; prevRank: number; accuracy: number }> {
-  const sorted     = [...leagueUsers.values()].sort((a, b) => b.points - a.points)
-  const prevSorted = [...leagueUsers.values()].sort((a, b) => b.prevPoints - a.prevPoints)
-  return sorted.map((u, i) => ({
-    ...u,
-    rank:     i + 1,
-    prevRank: prevSorted.findIndex(p => p.id === u.id) + 1,
-    accuracy: u.correctScores + u.correctWinners > 0
-      ? Math.round(((u.correctScores * 10 + u.correctWinners * 3) / ((u.correctScores + u.correctWinners + u.wrongPredictions) * 10)) * 100)
-      : 0
-  }))
 }

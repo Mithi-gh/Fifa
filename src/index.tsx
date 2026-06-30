@@ -3,14 +3,19 @@ import { serveStatic } from 'hono/cloudflare-workers'
 import {
   getAllMatches, getTodayMatches, getTomorrowMatches, getLiveMatches, getRecentMatches,
   getUpcomingMatches, getMatchById, getTeams, getStadiums, getGroups,
-  leagueUsers, predictions, inviteCodes, addInviteCode, isValidInviteCode, markCodeUsed,
-  getRankedUsers, calculatePoints, generateInviteCode,
+  generateInviteCode, getRankedUsers, calculatePoints,
+  dbGetUser, dbGetUserByEmail, dbGetAllUsers,
+  dbCreateUser, dbDeleteUser,
+  dbGetAllCodes, dbIsValidCode, dbAddCode, dbMarkCodeUsed, dbDeleteCode,
+  dbGetPrediction, dbGetUserPredictions, dbSavePrediction,
   fmtKickoffIST, fmtTimeIST, fmtDateIST, isPredictionDeadlinePassed,
   ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME,
-  type NMatch, type LeagueUser, type Prediction
+  type NMatch, type LeagueUser, type Prediction, type InviteCode
 } from './api'
 
-const app = new Hono()
+type Bindings = { DB: D1Database }
+
+const app = new Hono<{ Bindings: Bindings }>()
 
 app.use('/static/*', serveStatic({ root: './' }))
 
@@ -76,47 +81,45 @@ app.get('/api/match/:id', async (c) => {
   return c.json({ success: true, match })
 })
 
-app.get('/api/leaderboard', (c) => {
-  return c.json({ success: true, users: getRankedUsers() })
+app.get('/api/leaderboard', async (c) => {
+  return c.json({ success: true, users: await getRankedUsers(c.env.DB) })
 })
 
-app.get('/api/predictions/:userId', (c) => {
+app.get('/api/predictions/:userId', async (c) => {
   const userId = c.req.param('userId')
-  const userPreds = [...predictions.values()].filter(p => p.userId === userId)
+  const userPreds = await dbGetUserPredictions(c.env.DB, userId)
   return c.json({ success: true, predictions: userPreds })
 })
 
-app.get('/api/invite-codes', (c) => {
+app.get('/api/invite-codes', async (c) => {
   if (!isAdminSession(c)) return c.json({ error: 'Forbidden' }, 403)
-  return c.json({ success: true, codes: [...inviteCodes.values()] })
+  const codes = await dbGetAllCodes(c.env.DB)
+  return c.json({ success: true, codes })
 })
 
 // Generate invite code (admin API)
-app.post('/api/invite-codes/generate', (c) => {
+app.post('/api/invite-codes/generate', async (c) => {
   if (!isAdminSession(c)) return c.json({ error: 'Forbidden' }, 403)
-  const code = addInviteCode()
+  const code = await dbAddCode(c.env.DB)
   return c.json({ success: true, code })
 })
 
 // Delete invite code (admin API)
-app.delete('/api/invite-codes/:code', (c) => {
+app.delete('/api/invite-codes/:code', async (c) => {
   if (!isAdminSession(c)) return c.json({ error: 'Forbidden' }, 403)
   const code = c.req.param('code').toUpperCase()
-  if (!inviteCodes.has(code)) return c.json({ error: 'Not found' }, 404)
-  inviteCodes.delete(code)
+  const deleted = await dbDeleteCode(c.env.DB, code)
+  if (!deleted) return c.json({ error: 'Not found' }, 404)
   return c.json({ success: true })
 })
 
 // Delete player (admin API)
-app.delete('/api/players/:userId', (c) => {
+app.delete('/api/players/:userId', async (c) => {
   if (!isAdminSession(c)) return c.json({ error: 'Forbidden' }, 403)
   const userId = c.req.param('userId')
-  if (!leagueUsers.has(userId)) return c.json({ error: 'User not found' }, 404)
-  leagueUsers.delete(userId)
-  // Also delete their predictions
-  for (const key of predictions.keys()) {
-    if (key.startsWith(userId + ':')) predictions.delete(key)
-  }
+  const user = await dbGetUser(c.env.DB, userId)
+  if (!user) return c.json({ error: 'User not found' }, 404)
+  await dbDeleteUser(c.env.DB, userId)
   return c.json({ success: true })
 })
 
@@ -134,7 +137,6 @@ app.post('/api/predict', async (c) => {
     if (!match) return c.json({ error: 'Match not found' }, 404)
     if (match.deadlinePassed) return c.json({ error: 'Prediction deadline has passed (30 min before kickoff)' }, 400)
 
-    const key = `${userId}:${matchId}`
     const pred: Prediction = {
       matchId, userId,
       homeScore: parseInt(homeScore),
@@ -143,7 +145,7 @@ app.post('/api/predict', async (c) => {
       firstScorer, potm, penaltyWinner,
       submittedAt: new Date().toISOString()
     }
-    predictions.set(key, pred)
+    await dbSavePrediction(c.env.DB, pred)
     return c.json({ success: true, message: 'Prediction saved!' })
   } catch (e) {
     return c.json({ error: String(e) }, 500)
@@ -162,8 +164,8 @@ app.post('/api/login', async (c) => {
     return c.json({ success: true, isAdmin: true, redirect: '/admin' })
   }
 
-  // Regular user login
-  const user = [...leagueUsers.values()].find(u => u.email.toLowerCase() === body.email?.toLowerCase())
+  // Regular user login — query D1
+  const user = await dbGetUserByEmail(c.env.DB, body.email || '')
   if (!user) return c.json({ error: 'Email not found. Register with your invite code first.' }, 404)
   if (user.password && user.password !== body.password) {
     return c.json({ error: 'Incorrect password' }, 401)
@@ -177,14 +179,14 @@ app.post('/api/register', async (c) => {
     const body = await c.req.json()
     const code = body.inviteCode?.toUpperCase()
 
-    if (!isValidInviteCode(code)) {
-      return c.json({ error: 'Invalid or already-used invite code' }, 400)
+    if (!await dbIsValidCode(c.env.DB, code)) {
+      return c.json({ error: 'Invalid invite code. Ask the admin for a valid code.' }, 400)
     }
     if (!body.email || !body.name || !body.password) {
       return c.json({ error: 'Name, email and password are required' }, 400)
     }
-    const emailLower = body.email.toLowerCase()
-    if ([...leagueUsers.values()].find(u => u.email.toLowerCase() === emailLower)) {
+    const existing = await dbGetUserByEmail(c.env.DB, body.email)
+    if (existing) {
       return c.json({ error: 'Email already registered' }, 400)
     }
 
@@ -197,8 +199,8 @@ app.post('/api/register', async (c) => {
       wrongPredictions: 0, streak: 0, prevPoints: 0,
       badges: [], joined: new Date().toISOString().slice(0,10)
     }
-    leagueUsers.set(id, newUser)
-    markCodeUsed(code, id)
+    await dbCreateUser(c.env.DB, newUser)
+    await dbMarkCodeUsed(c.env.DB, code, id)
     setUserCookie(c, id)
     return c.json({ success: true, user: newUser, redirect: '/dashboard' })
   } catch (e) {
@@ -232,7 +234,7 @@ app.get('/api/teams', async (c) => {
 
 app.get('/', async (c) => {
   try {
-    const [upcoming, ranked] = await Promise.all([getUpcomingMatches(4), getRankedUsers()])
+    const [upcoming, ranked] = await Promise.all([getUpcomingMatches(4), getRankedUsers(c.env.DB)])
     return c.html(landingPage(upcoming, ranked.slice(0, 5)))
   } catch (e) {
     return c.html(errorPage(String(e)))
@@ -254,14 +256,14 @@ app.get('/dashboard', async (c) => {
   try {
     const userId = getSessionUser(c)
     if (!userId) return c.redirect('/login')
-    const user = leagueUsers.get(userId)
+    const user = await dbGetUser(c.env.DB, userId)
     if (!user) return c.redirect('/login')
 
     const [today, tomorrow, live, recent, ranked] = await Promise.all([
-      getTodayMatches(), getTomorrowMatches(), getLiveMatches(), getRecentMatches(3), getRankedUsers()
+      getTodayMatches(), getTomorrowMatches(), getLiveMatches(), getRecentMatches(3), getRankedUsers(c.env.DB)
     ])
     const rankedUser = ranked.find(u => u.id === userId) || { ...user, rank: ranked.length + 1, prevRank: ranked.length + 1, accuracy: 0 }
-    const userPreds = [...predictions.values()].filter(p => p.userId === userId)
+    const userPreds = await dbGetUserPredictions(c.env.DB, userId)
     return c.html(dashboardPage(rankedUser, today, tomorrow, live, recent, ranked.slice(0, 6), userPreds))
   } catch (e) {
     return c.html(errorPage(String(e)))
@@ -270,7 +272,7 @@ app.get('/dashboard', async (c) => {
 
 app.get('/leaderboard', async (c) => {
   const filter = c.req.query('filter') || 'overall'
-  const ranked = getRankedUsers()
+  const ranked = await getRankedUsers(c.env.DB)
   return c.html(leaderboardPage(ranked, filter))
 })
 
@@ -292,8 +294,8 @@ app.get('/predict/:matchId', async (c) => {
     const match = await getMatchById(matchId)
     if (!match) return c.redirect('/matches')
     if (match.deadlinePassed) return c.redirect('/matches')
-    const pred = predictions.get(`${userId}:${matchId}`)
-    return c.html(predictionPage(match, pred, userId))
+    const pred = await dbGetPrediction(c.env.DB, userId, matchId)
+    return c.html(predictionPage(match, pred ?? undefined, userId))
   } catch (e) {
     return c.html(errorPage(String(e)))
   }
@@ -307,10 +309,10 @@ app.get('/profile', async (c) => {
 
 app.get('/profile/:userId', async (c) => {
   const userId = c.req.param('userId')
-  const ranked = getRankedUsers()
+  const ranked = await getRankedUsers(c.env.DB)
   const user = ranked.find(u => u.id === userId)
   if (!user) return c.redirect('/leaderboard')
-  const userPreds = [...predictions.values()].filter(p => p.userId === user.id)
+  const userPreds = await dbGetUserPredictions(c.env.DB, userId)
   const recent = await getRecentMatches(10)
   return c.html(profilePage(user, userPreds, recent))
 })
@@ -319,8 +321,8 @@ app.get('/profile/:userId', async (c) => {
 app.get('/admin', async (c) => {
   if (!isAdminSession(c)) return c.redirect('/admin-login')
   try {
-    const [all, ranked] = await Promise.all([getAllMatches(), getRankedUsers()])
-    return c.html(adminPage(ranked, all))
+    const [all, ranked] = await Promise.all([getAllMatches(), getRankedUsers(c.env.DB)])
+    return c.html(adminPage(ranked, all, await dbGetAllCodes(c.env.DB)))
   } catch (e) {
     return c.html(errorPage(String(e)))
   }
@@ -801,7 +803,7 @@ async function handleReg(e){
 //  DASHBOARD
 // ═══════════════════════════════════════════════════════════════
 
-type RankedUser = ReturnType<typeof getRankedUsers>[0]
+type RankedUser = Awaited<ReturnType<typeof getRankedUsers>>[0]
 
 function dashboardPage(user: RankedUser, today: NMatch[], tomorrow: NMatch[], live: NMatch[], recent: NMatch[], topRanked: RankedUser[], userPreds: Prediction[]) {
   const pending      = today.filter(m => m.status === 'upcoming' && !m.deadlinePassed)
@@ -1396,11 +1398,10 @@ function profilePage(user: RankedUser, userPreds: Prediction[], recentMatches: N
 //  ADMIN PAGE  (requires admin session cookie)
 // ═══════════════════════════════════════════════════════════════
 
-function adminPage(ranked: RankedUser[], all: NMatch[]) {
+function adminPage(ranked: RankedUser[], all: NMatch[], codes: import('./api').InviteCode[]) {
   const live      = all.filter(m=>m.status==='live').length
   const upcoming  = all.filter(m=>m.status==='upcoming').length
   const completed = all.filter(m=>m.status==='completed').length
-  const codes     = [...inviteCodes.values()]
 
   return baseHTML('Admin Panel', `
   ${navbar('/admin', null, true)}
