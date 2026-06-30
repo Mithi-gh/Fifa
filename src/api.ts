@@ -195,14 +195,49 @@ function parseScorers(raw: string): string[] {
   return clean.split(',').map(s => s.trim()).filter(Boolean)
 }
 
-// ─── Parse local_date → ISO string (UTC) ────────────────────
+// ─── Stadium timezone offsets (hours from UTC, during summer 2026) ──
+// Source: CBS Sports / FIFA official
+// EDT (UTC-4): Atlanta(7), Boston(9), Miami(8), New York/NJ(11), Philadelphia(10), Toronto(12)
+// CDT (UTC-5): Dallas(4), Houston(5), Kansas City(6)
+// CST (UTC-6): Mexico City(1), Guadalajara/Zapopan(2), Monterrey(3)
+// PDT (UTC-7): Los Angeles(16), San Francisco Bay Area(15), Seattle(14), Vancouver(13)
 
-function parseDate(localDate: string): string {
-  // format: "06/11/2026 13:00"
+const STADIUM_UTC_OFFSET: Record<string, number> = {
+  '1':  -6,  // Estadio Azteca — Mexico City (CST, no DST)
+  '2':  -6,  // Estadio Akron — Guadalajara (CST, no DST)
+  '3':  -6,  // Estadio BBVA — Monterrey (CST, no DST)
+  '4':  -5,  // AT&T Stadium — Dallas/Arlington (CDT)
+  '5':  -5,  // NRG Stadium — Houston (CDT)
+  '6':  -5,  // Arrowhead Stadium — Kansas City (CDT)
+  '7':  -4,  // Mercedes-Benz Stadium — Atlanta (EDT)
+  '8':  -4,  // Hard Rock Stadium — Miami (EDT)
+  '9':  -4,  // Gillette Stadium — Boston (EDT)
+  '10': -4,  // Lincoln Financial Field — Philadelphia (EDT)
+  '11': -4,  // MetLife Stadium — New York/New Jersey (EDT)
+  '12': -4,  // BMO Field — Toronto (EDT)
+  '13': -7,  // BC Place — Vancouver (PDT)
+  '14': -7,  // Lumen Field — Seattle (PDT)
+  '15': -7,  // Levi's Stadium — San Francisco Bay Area (PDT)
+  '16': -7,  // SoFi Stadium — Los Angeles (PDT)
+}
+
+// ─── Parse local_date → ISO string (UTC) ────────────────────
+// local_date format: "06/11/2026 13:00" — this is LOCAL stadium time
+// We convert to UTC using the stadium's timezone offset
+
+function parseDate(localDate: string, stadiumId?: string): string {
   const [datePart, timePart] = localDate.split(' ')
   const [mm, dd, yyyy] = datePart.split('/')
   const [hh, min] = (timePart || '00:00').split(':')
-  return new Date(`${yyyy}-${mm}-${dd}T${hh}:${min}:00`).toISOString()
+  const offsetHours = stadiumId ? (STADIUM_UTC_OFFSET[stadiumId] ?? -5) : -5
+  // Build UTC time by subtracting the local offset
+  // local + (-offset) = UTC, so UTC = local - offset
+  const localMs = Date.UTC(
+    parseInt(yyyy), parseInt(mm) - 1, parseInt(dd),
+    parseInt(hh), parseInt(min), 0
+  )
+  const utcMs = localMs - offsetHours * 60 * 60 * 1000
+  return new Date(utcMs).toISOString()
 }
 
 // ─── Derive status ───────────────────────────────────────────
@@ -210,7 +245,7 @@ function parseDate(localDate: string): string {
 function deriveStatus(game: WCGame): 'upcoming' | 'live' | 'completed' {
   if (game.finished === 'TRUE' || game.time_elapsed === 'finished') return 'completed'
   if (game.time_elapsed && game.time_elapsed !== 'notstarted' && game.time_elapsed !== 'finished') return 'live'
-  const kickoff = parseDate(game.local_date)
+  const kickoff = parseDate(game.local_date, game.stadium_id)
   if (new Date(kickoff) < new Date()) {
     if (game.home_score !== 'null' && game.away_score !== 'null') return 'live'
   }
@@ -249,7 +284,7 @@ async function normaliseGame(game: WCGame): Promise<NMatch> {
 
   const homeS = game.home_score === 'null' ? null : parseInt(game.home_score, 10)
   const awayS = game.away_score === 'null' ? null : parseInt(game.away_score, 10)
-  const kickoff = parseDate(game.local_date)
+  const kickoff = parseDate(game.local_date, game.stadium_id)
 
   const deadlineMs = new Date(kickoff).getTime() - 30 * 60 * 1000
 
