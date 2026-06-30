@@ -71,6 +71,8 @@ export interface NMatch {
   awayTeamId: string
   kickoff: string           // ISO string (UTC)
   kickoffIST: string        // Human-readable IST string e.g. "29 Jun · 5:30 PM IST"
+  deadlineIST: string       // 30 min before kickoff in IST e.g. "5:00 PM IST"
+  deadlineMs: number        // epoch ms of deadline (kickoff − 30 min)
   stage: string
   group: string
   status: 'upcoming' | 'live' | 'completed'
@@ -81,7 +83,7 @@ export interface NMatch {
   homeScorers: string[]
   awayScorers: string[]
   minute?: number
-  deadlinePassed: boolean   // true when < 30 min to kickoff
+  deadlinePassed: boolean   // true when Date.now() >= kickoff − 30 min
 }
 
 // ─── In-memory cache (survives within the same Worker instance) ──
@@ -249,6 +251,8 @@ async function normaliseGame(game: WCGame): Promise<NMatch> {
   const awayS = game.away_score === 'null' ? null : parseInt(game.away_score, 10)
   const kickoff = parseDate(game.local_date)
 
+  const deadlineMs = new Date(kickoff).getTime() - 30 * 60 * 1000
+
   return {
     id:            game.id,
     homeTeam:      homeName,
@@ -261,6 +265,8 @@ async function normaliseGame(game: WCGame): Promise<NMatch> {
     awayTeamId:    game.away_team_id,
     kickoff,
     kickoffIST:    fmtKickoffIST(kickoff),
+    deadlineIST:   fmtTimeIST(new Date(deadlineMs).toISOString()),
+    deadlineMs,
     stage:         STAGE_MAP[game.type] || game.type,
     group:         game.group,
     status:        deriveStatus(game),

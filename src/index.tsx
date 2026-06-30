@@ -357,7 +357,16 @@ function statusBadge(m: NMatch) {
 
 function scoreDisplay(m: NMatch) {
   if (m.status === 'upcoming') {
-    return `<div style="font-family:'Orbitron',monospace;font-size:1rem;font-weight:700;background:rgba(255,255,255,0.08);padding:0.4rem 0.75rem;border-radius:8px;">${fmtTimeIST(m.kickoff)} IST</div>`
+    const deadlineColor = m.deadlinePassed ? '#EF4444' : '#F59E0B'
+    const deadlineText  = m.deadlinePassed
+      ? `<i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST`
+      : `<i class="fas fa-hourglass-half"></i> Deadline ${m.deadlineIST} IST`
+    return `
+      <div style="text-align:center;">
+        <div style="font-family:'Orbitron',monospace;font-size:.95rem;font-weight:700;background:rgba(255,255,255,0.08);padding:.35rem .7rem;border-radius:8px;white-space:nowrap;">${fmtTimeIST(m.kickoff)} IST</div>
+        <div style="font-size:.62rem;color:var(--text-muted);margin-top:.15rem;">Kickoff</div>
+        <div style="font-size:.62rem;color:${deadlineColor};margin-top:.1rem;font-weight:600;">${deadlineText}</div>
+      </div>`
   }
   const col = m.status === 'live' ? 'var(--live)' : 'var(--gold)'
   return `<div class="score-box"><span class="score-num" style="color:${col};">${m.homeScore ?? '—'}</span><span class="score-sep">:</span><span class="score-num" style="color:${col};">${m.awayScore ?? '—'}</span></div>`
@@ -365,8 +374,8 @@ function scoreDisplay(m: NMatch) {
 
 function deadlineBadge(m: NMatch) {
   if (m.status !== 'upcoming') return ''
-  if (m.deadlinePassed) return `<span style="font-size:.72rem;color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Deadline passed</span>`
-  return `<span style="font-size:.72rem;color:var(--cyan);"><i class="fas fa-clock"></i> Closes 30 min before KO</span>`
+  if (m.deadlinePassed) return `<span style="font-size:.72rem;color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST</span>`
+  return `<span style="font-size:.72rem;color:var(--cyan);"><i class="fas fa-clock"></i> Deadline ${m.deadlineIST} IST</span>`
 }
 
 function errorPage(msg: string) {
@@ -856,16 +865,21 @@ function dashboardPage(user: RankedUser, today: NMatch[], live: NMatch[], recent
               const canPredict = !m.deadlinePassed
               return `
               <div class="match-card">
-                <div style="display:flex;justify-content:space-between;margin-bottom:.75rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem;">
                   ${statusBadge(m)}
-                  ${canPredict ? `<span class="countdown" id="cd-${m.id}" data-time="${m.kickoff}">--:--:--</span>` : `<span style="font-size:.75rem;color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Deadline passed</span>`}
+                  ${canPredict
+                    ? `<span class="countdown" id="cd-${m.id}" data-kickoff="${m.kickoff}" data-deadline="${m.deadlineMs}" data-deadline-ist="${m.deadlineIST}" style="font-size:.72rem;color:var(--cyan);font-family:'Orbitron',monospace;">--:--:--</span>`
+                    : `<span style="font-size:.72rem;color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST</span>`}
                 </div>
                 <div class="teams-row">
                   <div class="team">${teamImg(m,'home')}<div class="team-name">${m.homeTeam}</div></div>
                   <div style="text-align:center;">
-                    <div style="font-size:.7rem;color:var(--text-muted);margin-bottom:.25rem;">Kickoff (IST)</div>
-                    <div style="background:rgba(255,255,255,.08);border-radius:8px;padding:.4rem .75rem;font-family:'Orbitron',monospace;font-size:.9rem;font-weight:700;">${fmtTimeIST(m.kickoff)}</div>
-                    <div style="font-size:.68rem;color:var(--text-muted);margin-top:.2rem;">${fmtDateIST(m.kickoff)}</div>
+                    <div style="font-size:.68rem;color:var(--text-muted);margin-bottom:.2rem;">Kickoff</div>
+                    <div style="background:rgba(255,255,255,.08);border-radius:8px;padding:.35rem .65rem;font-family:'Orbitron',monospace;font-size:.88rem;font-weight:700;white-space:nowrap;">${fmtTimeIST(m.kickoff)} IST</div>
+                    <div style="font-size:.62rem;color:var(--text-muted);margin-top:.15rem;">${fmtDateIST(m.kickoff)}</div>
+                    <div style="font-size:.6rem;color:${m.deadlinePassed?'#EF4444':'#F59E0B'};margin-top:.1rem;font-weight:600;">
+                      ${m.deadlinePassed?`<i class="fas fa-lock"></i> Closed`:`<i class="fas fa-hourglass-half"></i> Deadline`} ${m.deadlineIST} IST
+                    </div>
                   </div>
                   <div class="team">${teamImg(m,'away')}<div class="team-name">${m.awayTeam}</div></div>
                 </div>
@@ -951,13 +965,19 @@ function dashboardPage(user: RankedUser, today: NMatch[], live: NMatch[], recent
   </div>
   <script>
   function updateCountdowns(){
-    document.querySelectorAll('[data-time]').forEach(el=>{
-      const kickoffMs = new Date(el.dataset.time).getTime();
-      const deadlineMs = kickoffMs - 30*60*1000;
-      const diff = deadlineMs - Date.now();
-      if(diff<=0){el.innerHTML='<span style="color:var(--live);font-size:.72rem;font-family:Inter,sans-serif;font-weight:600;">⏰ Deadline passed</span>';return;}
+    document.querySelectorAll('[data-kickoff]').forEach(el=>{
+      const kickoffMs = new Date(el.dataset.kickoff).getTime();
+      const deadlineMs = parseInt(el.dataset.deadline) || (kickoffMs - 30*60*1000);
+      const deadlineIst = el.dataset.deadlineIst || '';
+      const now = Date.now();
+      if(now >= deadlineMs){
+        el.innerHTML='<span style="color:#EF4444;font-size:.7rem;font-family:Inter,sans-serif;font-weight:600;"><i class="fas fa-lock"></i> Closed'+(deadlineIst?' '+deadlineIst+' IST':'')+'</span>';
+        return;
+      }
+      // Count down to kickoff so user sees time until match starts
+      const diff = kickoffMs - now;
       const h=Math.floor(diff/3600000),m=Math.floor((diff%3600000)/60000),s=Math.floor((diff%60000)/1000);
-      el.textContent=String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
+      el.textContent='KO in '+String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
     });
   }
   updateCountdowns();setInterval(updateCountdowns,1000);
@@ -989,10 +1009,14 @@ function matchCentrePage(all: NMatch[], userId?: string | null) {
         ${m.homeScorers.length||m.awayScorers.length?`<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:.6rem;text-align:center;">⚽ ${[...m.homeScorers,...m.awayScorers].join(' · ')}</div>`:''}
         <div style="padding-top:.65rem;border-top:1px solid rgba(255,255,255,.07);">
           <div style="font-size:.72rem;color:var(--text-muted);margin-bottom:.4rem;"><i class="fas fa-map-marker-alt"></i> ${m.venue}${m.city?', '+m.city:''}</div>
-          ${m.status==='upcoming' ? `<div style="font-size:.75rem;color:var(--cyan);margin-bottom:.5rem;"><i class="fas fa-clock"></i> ${m.kickoffIST}</div>` : ''}
-          ${m.status==='upcoming' && !m.deadlinePassed ? `<a href="/predict/${m.id}" class="btn btn-primary btn-sm btn-full"><i class="fas fa-pencil-alt"></i> Predict</a>` : m.status==='upcoming' ? `<div style="font-size:.75rem;color:#EF4444;text-align:center;"><i class="fas fa-lock"></i> Deadline passed</div>` : ''}
+          ${m.status==='upcoming' ? `
+            <div style="font-size:.75rem;color:var(--cyan);margin-bottom:.3rem;"><i class="fas fa-clock"></i> ${m.kickoffIST}</div>
+            <div style="font-size:.68rem;color:${m.deadlinePassed?'#EF4444':'#F59E0B'};margin-bottom:.5rem;font-weight:600;">
+              ${m.deadlinePassed?`<i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST`:`<i class="fas fa-hourglass-half"></i> Deadline ${m.deadlineIST} IST`}
+            </div>` : ''}
+          ${m.status==='upcoming' && !m.deadlinePassed ? `<a href="/predict/${m.id}" class="btn btn-primary btn-sm btn-full"><i class="fas fa-pencil-alt"></i> Predict</a>` : m.status==='upcoming' ? `<div style="font-size:.75rem;color:#EF4444;text-align:center;"><i class="fas fa-lock"></i> Closed ${m.deadlineIST} IST</div>` : ''}
         </div>
-        ${m.status==='upcoming'&&!m.deadlinePassed?`<div style="font-size:.72rem;color:var(--cyan);text-align:center;margin-top:.4rem;" class="countdown" data-time="${m.kickoff}">--:--:--</div>`:''}
+        ${m.status==='upcoming'&&!m.deadlinePassed?`<div style="font-size:.72rem;color:var(--cyan);text-align:center;margin-top:.4rem;font-family:'Orbitron',monospace;" class="countdown" data-kickoff="${m.kickoff}" data-deadline="${m.deadlineMs}" data-deadline-ist="${m.deadlineIST}">--:--:--</div>`:''}
       </div>`).join('')}
     </div>
   </div>`
@@ -1019,13 +1043,18 @@ function matchCentrePage(all: NMatch[], userId?: string | null) {
   </div>
   <script>
   function updateCountdowns(){
-    document.querySelectorAll('[data-time]').forEach(el=>{
-      const kickoffMs = new Date(el.dataset.time).getTime();
-      const deadlineMs = kickoffMs - 30*60*1000;
-      const diff = deadlineMs - Date.now();
-      if(diff<=0){el.textContent='Deadline passed';el.style.color='var(--live)';return;}
+    document.querySelectorAll('[data-kickoff]').forEach(el=>{
+      const kickoffMs = new Date(el.dataset.kickoff).getTime();
+      const deadlineMs = parseInt(el.dataset.deadline) || (kickoffMs - 30*60*1000);
+      const deadlineIst = el.dataset.deadlineIst || '';
+      const now = Date.now();
+      if(now >= deadlineMs){
+        el.innerHTML='<span style="color:#EF4444;font-weight:600;"><i class="fas fa-lock"></i> Closed'+(deadlineIst?' '+deadlineIst+' IST':'')+'</span>';
+        return;
+      }
+      const diff = kickoffMs - now;
       const h=Math.floor(diff/3600000),m=Math.floor((diff%3600000)/60000),s=Math.floor((diff%60000)/1000);
-      el.textContent='Closes in: '+String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
+      el.textContent='KO in '+String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
     });
   }
   updateCountdowns();setInterval(updateCountdowns,1000);
@@ -1047,9 +1076,14 @@ function predictionPage(match: NMatch, existing: Prediction | undefined, userId:
         <div style="margin-bottom:.75rem;">${statusBadge(match)}</div>
         <h1 class="orbitron" style="font-size:1.4rem;font-weight:900;margin-bottom:.5rem;">${match.homeTeam} vs ${match.awayTeam}</h1>
         <p style="color:var(--text-muted);font-size:.875rem;">${match.stage} · ${match.kickoffIST} · ${match.venue}</p>
-        <div style="margin-top:.85rem;background:rgba(0,229,255,.08);border:1px solid rgba(0,229,255,.2);border-radius:10px;padding:.6rem 1rem;font-size:.82rem;color:var(--cyan);">
-          <i class="fas fa-clock"></i> Prediction deadline: 30 min before kickoff — 
-          <strong class="countdown" id="pred-cd" data-time="${match.kickoff}">--:--:--</strong> remaining
+        <div style="margin-top:.85rem;display:flex;flex-wrap:wrap;gap:.5rem;justify-content:center;">
+          <div style="background:rgba(0,229,255,.08);border:1px solid rgba(0,229,255,.2);border-radius:10px;padding:.5rem 1rem;font-size:.8rem;color:var(--cyan);">
+            <i class="fas fa-futbol"></i> Kickoff: <strong>${match.kickoffIST}</strong>
+          </div>
+          <div style="background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.25);border-radius:10px;padding:.5rem 1rem;font-size:.8rem;color:#F59E0B;">
+            <i class="fas fa-hourglass-half"></i> Deadline: <strong>${match.deadlineIST} IST</strong>
+            &nbsp;·&nbsp; <span id="pred-cd" data-kickoff="${match.kickoff}" data-deadline="${match.deadlineMs}" data-deadline-ist="${match.deadlineIST}" style="font-family:'Orbitron',monospace;font-size:.78rem;">--:--:--</span>
+          </div>
         </div>
       </div>
 
@@ -1137,12 +1171,19 @@ function predictionPage(match: NMatch, existing: Prediction | undefined, userId:
   }
   function updCD(){
     const el=document.getElementById('pred-cd');if(!el)return;
-    const kickoffMs=new Date(el.dataset.time).getTime();
-    const deadlineMs=kickoffMs-30*60*1000;
-    const diff=deadlineMs-Date.now();
-    if(diff<=0){el.textContent='LOCKED - deadline passed';el.style.color='var(--live)';return;}
+    const kickoffMs=new Date(el.dataset.kickoff).getTime();
+    const deadlineMs=parseInt(el.dataset.deadline)||(kickoffMs-30*60*1000);
+    const deadlineIst=el.dataset.deadlineIst||'';
+    const now=Date.now();
+    if(now>=deadlineMs){
+      el.innerHTML='<span style="color:#EF4444;font-weight:700;"><i class="fas fa-lock"></i> LOCKED'+(deadlineIst?' · closed '+deadlineIst+' IST':'')+'</span>';
+      const box=el.closest('[style*="amber"]')||el.parentElement;
+      if(box){box.style.background='rgba(239,68,68,.08)';box.style.borderColor='rgba(239,68,68,.3)';box.style.color='#EF4444';}
+      return;
+    }
+    const diff=kickoffMs-now;
     const h=Math.floor(diff/3600000),m=Math.floor((diff%3600000)/60000),s=Math.floor((diff%60000)/1000);
-    el.textContent=String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
+    el.textContent='KO in '+String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
   }
   updCD();setInterval(updCD,1000);
   </script>`)
