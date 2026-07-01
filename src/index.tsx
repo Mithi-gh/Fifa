@@ -3,7 +3,7 @@ import { serveStatic } from 'hono/cloudflare-workers'
 import {
   getAllMatches, getTodayMatches, getTomorrowMatches, getLiveMatches, getRecentMatches,
   getUpcomingMatches, getMatchById, getTeams, getStadiums, getGroups,
-  generateInviteCode, getRankedUsers, calculatePoints,
+  generateInviteCode, getRankedUsers, calculatePoints, gradeAllPredictions,
   dbGetUser, dbGetUserByEmail, dbGetAllUsers,
   dbCreateUser, dbDeleteUser,
   dbGetAllCodes, dbIsValidCode, dbAddCode, dbMarkCodeUsed, dbDeleteCode,
@@ -149,6 +149,27 @@ app.post('/api/predict', async (c) => {
     return c.json({ success: true, message: 'Prediction saved!' })
   } catch (e) {
     return c.json({ error: String(e) }, 500)
+  }
+})
+
+// Grade predictions (admin manual trigger)
+app.post('/api/admin/grade-predictions', async (c) => {
+  if (!isAdminSession(c)) return c.json({ error: 'Forbidden' }, 403)
+  try {
+    const result = await gradeAllPredictions(c.env.DB)
+    return c.json({ success: true, ...result })
+  } catch (e) {
+    return c.json({ error: String(e) }, 500)
+  }
+})
+
+// Auto-grade (called silently from dashboard — safe, only processes completed matches)
+app.post('/api/grade', async (c) => {
+  try {
+    const result = await gradeAllPredictions(c.env.DB)
+    return c.json({ success: true, graded: result.graded })
+  } catch (e) {
+    return c.json({ success: false, error: String(e) }, 500)
   }
 })
 
@@ -1027,6 +1048,7 @@ function dashboardPage(user: RankedUser, today: NMatch[], tomorrow: NMatch[], li
   }
   updateCountdowns();setInterval(updateCountdowns,1000);
   setTimeout(()=>location.reload(),60000);
+  fetch('/api/grade',{method:'POST'}).catch(()=>{});
   </script>`)
 }
 
@@ -1492,7 +1514,8 @@ function adminPage(ranked: RankedUser[], all: NMatch[], codes: import('./api').I
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.75rem;text-align:center;margin-bottom:1rem;">
               ${[[live,'Live','#EF4444'],[upcoming,'Upcoming','#60A5FA'],[completed,'Done','#10B981']].map(([v,l,c])=>`<div style="background:rgba(255,255,255,.04);border-radius:10px;padding:.85rem;"><div style="font-family:'Orbitron',monospace;font-size:1.5rem;font-weight:900;color:${c};">${v}</div><div style="font-size:.7rem;color:var(--text-muted);">${l}</div></div>`).join('')}
             </div>
-            <button onclick="location.reload();showToast('Data refreshed ✅')" class="btn btn-primary btn-full"><i class="fas fa-sync-alt"></i> Force Refresh</button>
+            <button onclick="location.reload();showToast('Data refreshed ✅')" class="btn btn-primary btn-full" style="margin-bottom:.5rem;"><i class="fas fa-sync-alt"></i> Force Refresh</button>
+            <button id="grade-btn" onclick="gradePredictions()" class="btn btn-gold btn-full"><i class="fas fa-calculator"></i> Grade All Predictions</button>
             <p style="font-size:.7rem;color:var(--text-muted);text-align:center;margin-top:.5rem;">All times shown in IST (UTC+5:30) · Cache TTL: 60s</p>
           </div>
         </div>
@@ -1501,6 +1524,20 @@ function adminPage(ranked: RankedUser[], all: NMatch[], codes: import('./api').I
   </div>
   <script>
   ${TOAST_JS}
+
+  async function gradePredictions(){
+    const btn=document.getElementById('grade-btn');
+    btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Grading…';
+    try{
+      const r=await fetch('/api/admin/grade-predictions',{method:'POST'});
+      const d=await r.json();
+      if(d.success){
+        showToast('Graded '+d.graded+' predictions ✅'+(d.skipped?' ('+d.skipped+' still pending)':''));
+        setTimeout(()=>location.reload(),1500);
+      }else{showToast(d.error||'Failed','error');}
+    }catch(e){showToast('Error','error');}
+    btn.disabled=false;btn.innerHTML='<i class="fas fa-calculator"></i> Grade All Predictions';
+  }
 
   async function generateCode(){
     const btn=document.getElementById('gen-btn');

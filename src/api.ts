@@ -615,3 +615,100 @@ export function calculatePoints(pred: Prediction, match: NMatch): { status: Pred
   if (actualWinner === predWinner) return { status: 'correct', points: 3 }
   return { status: 'wrong', points: -2 }
 }
+
+// ─── Grading engine ──────────────────────────────────────────
+// Grades all pending predictions for completed matches.
+// Updates predictions.status / points_earned and recalculates
+// each user's total points / correctScores / correctWinners /
+// wrongPredictions in D1.
+// Returns a summary of what was graded.
+
+export interface GradeResult {
+  graded: number
+  skipped: number   // match not completed yet
+  details: Array<{ userId: string; matchId: string; status: string; points: number }>
+}
+
+export async function gradeAllPredictions(DB: D1Database): Promise<GradeResult> {
+  // 1. Fetch all pending predictions
+  const pendingResult = await DB.prepare(
+    "SELECT * FROM predictions WHERE status = 'pending'"
+  ).all()
+  const pending = (pendingResult.results as Record<string, unknown>[]).map(rowToPrediction)
+
+  if (pending.length === 0) return { graded: 0, skipped: 0, details: [] }
+
+  // 2. Get all matches (cached) — one fetch covers all
+  const allMatches = await getAllMatches()
+  const matchMap = new Map<string, NMatch>(allMatches.map(m => [m.id, m]))
+
+  // 3. For each pending prediction, check if match is completed
+  const details: GradeResult['details'] = []
+  let graded = 0, skipped = 0
+
+  // Collect per-user point deltas so we can batch-update
+  const userDeltas = new Map<string, {
+    pointsDelta: number
+    exactDelta: number
+    correctDelta: number
+    wrongDelta: number
+  }>()
+
+  for (const pred of pending) {
+    const match = matchMap.get(pred.matchId)
+    if (!match || match.status !== 'completed') {
+      skipped++
+      continue
+    }
+
+    const { status, points } = calculatePoints(pred, match)
+    if (status === 'pending') { skipped++; continue }
+
+    // Update prediction row
+    await DB.prepare(
+      "UPDATE predictions SET status = ?, points_earned = ? WHERE user_id = ? AND match_id = ?"
+    ).bind(status, points, pred.userId, pred.matchId).run()
+
+    // Accumulate user deltas
+    if (!userDeltas.has(pred.userId)) {
+      userDeltas.set(pred.userId, { pointsDelta: 0, exactDelta: 0, correctDelta: 0, wrongDelta: 0 })
+    }
+    const d = userDeltas.get(pred.userId)!
+    d.pointsDelta  += points
+    if (status === 'exact')   d.exactDelta++
+    if (status === 'correct') d.correctDelta++
+    if (status === 'wrong')   d.wrongDelta++
+
+    details.push({ userId: pred.userId, matchId: pred.matchId, status, points })
+    graded++
+  }
+
+  // 4. Update each affected user's stats atomically
+  for (const [userId, d] of userDeltas.entries()) {
+    // Save prevPoints = current points before update (for rank movement)
+    await DB.prepare(`
+      UPDATE users SET
+        prev_points       = points,
+        points            = points + ?,
+        correct_scores    = correct_scores + ?,
+        correct_winners   = correct_winners + ?,
+        wrong_predictions = wrong_predictions + ?,
+        streak            = CASE
+          WHEN ? > 0 THEN streak + 1
+          WHEN ? < 0 THEN 0
+          ELSE streak
+        END
+      WHERE id = ?
+    `).bind(
+      d.pointsDelta,
+      d.exactDelta,
+      d.correctDelta,
+      d.wrongDelta,
+      d.pointsDelta,  // for streak WHEN > 0
+      d.pointsDelta,  // for streak WHEN < 0
+      userId
+    ).run()
+  }
+
+  return { graded, skipped, details }
+}
